@@ -199,8 +199,12 @@ def setup_alarm(chat_id, blister):
     job_id = f"alarm_{chat_id}_{blister['id']}"
     if scheduler.get_job(job_id):
         scheduler.remove_job(job_id)
+    
+    # Конвертируем питерское время (UTC+3) в серверное (UTC)
+    utc_hour = (blister['hour'] - 3) % 24
+    
     scheduler.add_job(
-        send_reminder, 'cron', hour=blister['hour'], minute=blister['minute'], 
+        send_reminder, 'cron', hour=utc_hour, minute=blister['minute'], 
         id=job_id, args=[chat_id, blister['id'], 1], replace_existing=True
     )
 
