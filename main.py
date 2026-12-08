@@ -14,16 +14,31 @@ DATA_FILE = os.path.join(DATA_DIR, 'pills_data.json')
 
 scheduler = BackgroundScheduler()
 
-def load_data():
+# --- РАБОТА С ДАННЫМИ (МНОГОПОЛЬЗОВАТЕЛЬСКАЯ) ---
+def load_all_data():
     if os.path.exists(DATA_FILE):
         with open(DATA_FILE, 'r', encoding='utf-8') as f:
             return json.load(f)
-    return {"blisters": [], "history": [], "chat_id": None}
+    return {}
 
-def save_data(data):
+def save_all_data(data):
     with open(DATA_FILE, 'w', encoding='utf-8') as f:
         json.dump(data, f, ensure_ascii=False, indent=2)
 
+def get_user_data(chat_id):
+    all_data = load_all_data()
+    user_id = str(chat_id)
+    if user_id not in all_data:
+        all_data[user_id] = {"blisters": [], "history": []}
+        save_all_data(all_data)
+    return all_data[user_id]
+
+def save_user_data(chat_id, user_data):
+    all_data = load_all_data()
+    all_data[str(chat_id)] = user_data
+    save_all_data(all_data)
+
+# --- ТЕКСТЫ И КЛАВИАТУРЫ ---
 ESCALATION_TEXTS = [
     "Дед, пей таблетки. Время пришло.",
     "Ты там живая? Таблетка сама себя не выпьет.",
@@ -49,21 +64,20 @@ def get_action_buttons(blister_id):
     markup.add(types.InlineKeyboardButton("↩️ Ой, случайно", callback_data=f"undo_{blister_id}"))
     return markup
 
+# --- ОБРАБОТЧИКИ ---
 @bot.message_handler(commands=['start'])
 def send_welcome(message):
-    data = load_data()
-    data["chat_id"] = message.chat.id
-    save_data(data)
+    get_user_data(message.chat.id) # Регистрируем пользователя
     bot.send_message(message.chat.id, "Привет! Я твой цифровой фармацевт.\nИспользуй кнопки ниже.", reply_markup=get_main_menu())
 
 @bot.message_handler(func=lambda m: m.text == "📊 Статус")
 def show_status(message):
-    data = load_data()
-    if not data["blisters"]:
+    user_data = get_user_data(message.chat.id)
+    if not user_data["blisters"]:
         bot.reply_to(message, "Блистеры не добавлены. Нажми ➕ Добавить блистер.")
         return
     text = "📦 Твои блистеры:\n"
-    for b in data["blisters"]:
+    for b in user_data["blisters"]:
         text += f"• {b['name']}: {b['current']}/{b['total']} (время: {b['hour']:02d}:{b['minute']:02d})\n"
     bot.reply_to(message, text)
 
@@ -81,9 +95,9 @@ def add_blister_count(message, name):
     try:
         count = int(message.text)
         if count <= 0: raise ValueError
-        data = load_data()
+        user_data = get_user_data(message.chat.id)
         new_blister = {
-            "id": len(data["blisters"]) + 1,
+            "id": len(user_data["blisters"]) + 1,
             "name": name,
             "total": count,
             "current": count,
@@ -91,21 +105,21 @@ def add_blister_count(message, name):
             "minute": 0,
             "reminder_step": 0
         }
-        data["blisters"].append(new_blister)
-        save_data(data)
-        setup_alarm(new_blister)
+        user_data["blisters"].append(new_blister)
+        save_user_data(message.chat.id, user_data)
+        setup_alarm(message.chat.id, new_blister)
         bot.reply_to(message, f"✅ Блистер '{name}' добавлен ({count} шт). Настрой время кнопкой ⏰", reply_markup=get_main_menu())
     except ValueError:
         bot.reply_to(message, "Это не число. Попробуй еще раз.", reply_markup=get_main_menu())
 
 @bot.message_handler(func=lambda m: m.text == "⏰ Настроить время")
 def set_time_start(message):
-    data = load_data()
-    if not data["blisters"]:
+    user_data = get_user_data(message.chat.id)
+    if not user_data["blisters"]:
         bot.reply_to(message, "Сначала добавь блистер.")
         return
     markup = types.InlineKeyboardMarkup()
-    for b in data["blisters"]:
+    for b in user_data["blisters"]:
         markup.add(types.InlineKeyboardButton(b['name'], callback_data=f"time_{b['id']}"))
     bot.send_message(message.chat.id, "Выбери блистер для настройки времени:", reply_markup=markup)
 
@@ -119,13 +133,13 @@ def save_time(message, blister_id):
     try:
         h, m = map(int, message.text.split(":"))
         if not (0 <= h < 24 and 0 <= m < 60): raise ValueError
-        data = load_data()
-        for b in data["blisters"]:
+        user_data = get_user_data(message.chat.id)
+        for b in user_data["blisters"]:
             if b["id"] == blister_id:
                 b["hour"] = h
                 b["minute"] = m
-                save_data(data)
-                setup_alarm(b)
+                save_user_data(message.chat.id, user_data)
+                setup_alarm(message.chat.id, b)
                 bot.reply_to(message, f"⏰ Время для '{b['name']}' установлено на {h:02d}:{m:02d}.")
                 return
         bot.reply_to(message, "Блистер не найден.")
@@ -135,69 +149,64 @@ def save_time(message, blister_id):
 @bot.callback_query_handler(func=lambda call: call.data.startswith("take_"))
 def take_pill(call):
     blister_id = int(call.data.split("_")[1])
-    data = load_data()
-    for b in data["blisters"]:
+    chat_id = call.message.chat.id
+    user_data = get_user_data(chat_id)
+    for b in user_data["blisters"]:
         if b["id"] == blister_id:
             if b["current"] > 0:
                 b["current"] -= 1
                 b["reminder_step"] = 0
-                save_data(data)
-                data["history"].append({"blister_id": blister_id, "time": datetime.now().timestamp()})
-                save_data(data)
-                bot.edit_message_text(f"✅ Таблетка ({b['name']}) учтена. Осталось: {b['current']}", call.message.chat.id, call.message.message_id)
+                user_data["history"].append({"blister_id": blister_id, "time": datetime.now().timestamp()})
+                save_user_data(chat_id, user_data)
+                bot.edit_message_text(f"✅ Таблетка ({b['name']}) учтена. Осталось: {b['current']}", chat_id, call.message.message_id)
             else:
-                bot.edit_message_text("⚠️ В блистере 0 таблеток. Добавь новый.", call.message.chat.id, call.message.message_id)
+                bot.edit_message_text("⚠️ В блистере 0 таблеток. Добавь новый.", chat_id, call.message.message_id)
             return
 
 @bot.callback_query_handler(func=lambda call: call.data.startswith("snooze_"))
 def snooze_pill(call):
     blister_id = int(call.data.split("_")[1])
-    data = load_data()
-    for b in data["blisters"]:
+    chat_id = call.message.chat.id
+    user_data = get_user_data(chat_id)
+    for b in user_data["blisters"]:
         if b["id"] == blister_id:
             b["reminder_step"] = 0
-            save_data(data)
-            bot.edit_message_text(f"⏳ Напоминание отложено на 15 минут.", call.message.chat.id, call.message.message_id)
-            scheduler.add_job(send_reminder, 'date', run_date=datetime.now() + timedelta(minutes=15), args=[blister_id, 1])
+            save_user_data(chat_id, user_data)
+            bot.edit_message_text(f"⏳ Напоминание отложено на 15 минут.", chat_id, call.message.message_id)
+            scheduler.add_job(send_reminder, 'date', run_date=datetime.now() + timedelta(minutes=15), args=[chat_id, blister_id, 1])
             return
 
 @bot.callback_query_handler(func=lambda call: call.data.startswith("undo_"))
 def undo_pill(call):
     blister_id = int(call.data.split("_")[1])
-    data = load_data()
-    recent = [h for h in data["history"] if h["blister_id"] == blister_id and (datetime.now().timestamp() - h["time"]) < 300]
+    chat_id = call.message.chat.id
+    user_data = get_user_data(chat_id)
+    recent = [h for h in user_data["history"] if h["blister_id"] == blister_id and (datetime.now().timestamp() - h["time"]) < 300]
     if recent:
-        for b in data["blisters"]:
+        for b in user_data["blisters"]:
             if b["id"] == blister_id:
                 b["current"] += 1
-                save_data(data)
-                bot.edit_message_text(f"↩️ Отменила. Вернула таблетку в '{b['name']}'. Осталось: {b['current']}", call.message.chat.id, call.message.message_id)
-                data["history"] = [h for h in data["history"] if h not in recent]
-                save_data(data)
+                save_user_data(chat_id, user_data)
+                bot.edit_message_text(f"↩️ Отменила. Вернула таблетку в '{b['name']}'. Осталось: {b['current']}", chat_id, call.message.message_id)
+                user_data["history"] = [h for h in user_data["history"] if h not in recent]
+                save_user_data(chat_id, user_data)
                 return
     else:
-        bot.edit_message_text("⚠️ Слишком поздно. Отменить можно только в течение 5 минут после приема.", call.message.chat.id, call.message.message_id)
+        bot.edit_message_text("⚠️ Слишком поздно. Отменить можно только в течение 5 минут после приема.", chat_id, call.message.message_id)
 
-def setup_alarm(blister):
-    job_id = f"alarm_{blister['id']}"
+# --- БУДИЛЬНИК ---
+def setup_alarm(chat_id, blister):
+    job_id = f"alarm_{chat_id}_{blister['id']}"
     if scheduler.get_job(job_id):
         scheduler.remove_job(job_id)
     scheduler.add_job(
-        send_reminder,
-        'cron',
-        hour=blister['hour'],
-        minute=blister['minute'],
-        id=job_id,
-        args=[blister['id'], 1],
-        replace_existing=True
+        send_reminder, 'cron', hour=blister['hour'], minute=blister['minute'], 
+        id=job_id, args=[chat_id, blister['id'], 1], replace_existing=True
     )
 
-def send_reminder(blister_id, step):
-    data = load_data()
-    chat_id = data.get("chat_id")
-    if not chat_id:
-        return
-    for b in data["blisters"]:
+def send_reminder(chat_id, blister_id, step):
+    user_data = get_user_data(chat_id)
+    for b in user_data["blisters"]:
         if b["id"] == blister_id:
             if b["current"] <= 0:
                 return
@@ -206,17 +215,16 @@ def send_reminder(blister_id, step):
                 bot.send_message(chat_id, text, reply_markup=get_action_buttons(blister_id))
                 if step < len(ESCALATION_TEXTS):
                     scheduler.add_job(
-                        send_reminder,
-                        'date',
-                        run_date=datetime.now() + timedelta(minutes=15),
-                        args=[blister_id, step + 1]
+                        send_reminder, 'date', run_date=datetime.now() + timedelta(minutes=15), 
+                        args=[chat_id, blister_id, step + 1]
                     )
             return
 
 if __name__ == '__main__':
-    data = load_data()
-    for b in data["blisters"]:
-        setup_alarm(b)
+    all_data = load_all_data()
+    for chat_id, user_data in all_data.items():
+        for b in user_data["blisters"]:
+            setup_alarm(int(chat_id), b)
     scheduler.start()
     print("Бот и планировщик запущены.")
     bot.infinity_polling()
