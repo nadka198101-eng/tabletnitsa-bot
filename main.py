@@ -2,7 +2,7 @@ import telebot
 import json
 import os
 
-BOT_TOKEN = '9038475488:AAHSwGcR7_FjY-j--SlJg2tQ_Qs1BK5wdjc'
+BOT_TOKEN = '9261147846:AAEECMMvTvj9gK9QmKpB2dfRJGcrRujXFWo'
 bot = telebot.TeleBot(BOT_TOKEN)
 
 DATA_FILE = 'pills_data.json'
