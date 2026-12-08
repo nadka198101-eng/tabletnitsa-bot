@@ -5,7 +5,7 @@ from datetime import datetime, timedelta
 from apscheduler.schedulers.background import BackgroundScheduler
 from telebot import types
 
-BOT_TOKEN = '9261147846:AAEECMMvTvj9gK9QmKpB2dfRJGcrRujXFWo'
+BOT_TOKEN = '9261147846:AAEGcmpLGHL_cMbnNZin8Jt4pLZJjlTzaJo'
 bot = telebot.TeleBot(BOT_TOKEN)
 
 DATA_DIR = os.getenv('DATA_DIR', '/app/data')
