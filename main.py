@@ -5,7 +5,7 @@ from datetime import datetime, timedelta
 from apscheduler.schedulers.background import BackgroundScheduler
 from telebot import types
 
-BOT_TOKEN = '9261147846:AAEGcmpLGHL_cMbnNZin8Jt4pLZJjlTzaJo'
+BOT_TOKEN = '9261147846:AAHGK-_M_KP2oQEIBygxmGuaMNNjwHq6-ro'
 bot = telebot.TeleBot(BOT_TOKEN)
 
 DATA_DIR = os.getenv('DATA_DIR', '/app/data')
@@ -50,7 +50,7 @@ ESCALATION_TEXTS = [
 
 def get_main_menu():
     markup = types.ReplyKeyboardMarkup(resize_keyboard=True)
-    markup.add("📊 Статус", "➕ Добавить блистер", "⏰ Настроить время")
+    markup.add("📊 Статус", "➕ Добавить блистер", "⏰ Настроить время", "🗑 Удалить блистер")
     return markup
 
 def get_action_buttons(blister_id):
@@ -59,12 +59,14 @@ def get_action_buttons(blister_id):
         types.InlineKeyboardButton("✅ Готово", callback_data=f"take_{blister_id}"),
         types.InlineKeyboardButton("⏳ Отложить 15м", callback_data=f"snooze_{blister_id}")
     )
-    markup.add(types.InlineKeyboardButton("↩️ Ой, случайно", callback_data=f"undo_{blister_id}"))
     return markup
 
-def get_undo_button(blister_id):
+def get_confirm_buttons(blister_id):
     markup = types.InlineKeyboardMarkup()
-    markup.add(types.InlineKeyboardButton("↩️ Ой, случайно", callback_data=f"undo_{blister_id}"))
+    markup.add(
+        types.InlineKeyboardButton("✅ Подтвердить", callback_data=f"confirm_{blister_id}"),
+        types.InlineKeyboardButton("↩️ Ой, случайно", callback_data=f"cancel_take_{blister_id}")
+    )
     return markup
 
 @bot.message_handler(commands=['start'])
@@ -148,8 +150,66 @@ def save_time(message, blister_id):
     except Exception:
         bot.reply_to(message, "Неверный формат. Напиши ЧЧ:ММ (например, 08:00).")
 
+# --- УДАЛЕНИЕ БЛИСТЕРА ---
+@bot.message_handler(func=lambda m: m.text == "🗑 Удалить блистер")
+def delete_blister_start(message):
+    user_data = get_user_data(message.chat.id)
+    if not user_data["blisters"]:
+        bot.reply_to(message, "Нечего удалять.", reply_markup=get_main_menu())
+        return
+    markup = types.InlineKeyboardMarkup()
+    for b in user_data["blisters"]:
+        markup.add(types.InlineKeyboardButton(f"🗑 {b['name']}", callback_data=f"del_{b['id']}"))
+    bot.send_message(message.chat.id, "Какой блистер удалить?", reply_markup=markup)
+
+@bot.callback_query_handler(func=lambda call: call.data.startswith("del_"))
+def delete_blister_confirm(call):
+    blister_id = int(call.data.split("_")[1])
+    user_data = get_user_data(call.message.chat.id)
+    name = ""
+    for b in user_data["blisters"]:
+        if b["id"] == blister_id:
+            name = b["name"]
+    markup = types.InlineKeyboardMarkup()
+    markup.add(types.InlineKeyboardButton("Да, удалить", callback_data=f"del_yes_{blister_id}"))
+    markup.add(types.InlineKeyboardButton("Нет, отмена", callback_data="cancel_del"))
+    bot.edit_message_text(f"Точно удалить блистер '{name}'?", call.message.chat.id, call.message.message_id, reply_markup=markup)
+
+@bot.callback_query_handler(func=lambda call: call.data.startswith("del_yes_"))
+def delete_blister_execute(call):
+    blister_id = int(call.data.split("_")[2])
+    chat_id = call.message.chat.id
+    user_data = get_user_data(chat_id)
+    user_data["blisters"] = [b for b in user_data["blisters"] if b["id"] != blister_id]
+    save_user_data(chat_id, user_data)
+    
+    job_id = f"alarm_{chat_id}_{blister_id}"
+    if scheduler.get_job(job_id):
+        scheduler.remove_job(job_id)
+        
+    bot.edit_message_text("🗑 Блистер удален.", chat_id, call.message.message_id)
+
+@bot.callback_query_handler(func=lambda call: call.data == "cancel_del")
+def cancel_delete(call):
+    bot.edit_message_text("Удаление отменено.", call.message.chat.id, call.message.message_id)
+
+# --- ПРИЕМ ТАБЛЕТКИ (ДВУХЭТАПНЫЙ) ---
 @bot.callback_query_handler(func=lambda call: call.data.startswith("take_"))
-def take_pill(call):
+def take_pill_step1(call):
+    blister_id = int(call.data.split("_")[1])
+    chat_id = call.message.chat.id
+    user_data = get_user_data(chat_id)
+    for b in user_data["blisters"]:
+        if b["id"] == blister_id:
+            bot.edit_message_text(
+                f"Учтем таблетку ({b['name']})? Осталось: {b['current']}", 
+                chat_id, call.message.message_id, 
+                reply_markup=get_confirm_buttons(blister_id)
+            )
+            return
+
+@bot.callback_query_handler(func=lambda call: call.data.startswith("confirm_"))
+def take_pill_step2(call):
     blister_id = int(call.data.split("_")[1])
     chat_id = call.message.chat.id
     user_data = get_user_data(chat_id)
@@ -165,15 +225,20 @@ def take_pill(call):
                 for job in jobs_to_remove:
                     scheduler.remove_job(job.id)
                 
-                # Оставляем только кнопку отмены
-                bot.edit_message_text(
-                    f"✅ Принято ({b['name']}). Осталось: {b['current']}", 
-                    chat_id, call.message.message_id, 
-                    reply_markup=get_undo_button(blister_id)
-                )
+                bot.edit_message_text(f"✅ Принято ({b['name']}). Осталось: {b['current']}", chat_id, call.message.message_id)
             else:
-                bot.edit_message_text("⚠️ В блистере 0 таблеток. Добавь новый.", chat_id, call.message.message_id)
+                bot.edit_message_text("⚠️ В блистере 0 таблеток.", chat_id, call.message.message_id)
             return
+
+@bot.callback_query_handler(func=lambda call: call.data.startswith("cancel_take_"))
+def cancel_take_pill(call):
+    blister_id = int(call.data.split("_")[2])
+    chat_id = call.message.chat.id
+    bot.edit_message_text(
+        "Ок, отменила. Жду действия.", 
+        chat_id, call.message.message_id, 
+        reply_markup=get_action_buttons(blister_id)
+    )
 
 @bot.callback_query_handler(func=lambda call: call.data.startswith("snooze_"))
 def snooze_pill(call):
@@ -188,28 +253,7 @@ def snooze_pill(call):
             scheduler.add_job(send_reminder, 'date', run_date=datetime.now() + timedelta(minutes=15), args=[chat_id, blister_id, 1])
             return
 
-@bot.callback_query_handler(func=lambda call: call.data.startswith("undo_"))
-def undo_pill(call):
-    blister_id = int(call.data.split("_")[1])
-    chat_id = call.message.chat.id
-    user_data = get_user_data(chat_id)
-    recent = [h for h in user_data["history"] if h["blister_id"] == blister_id and (datetime.now().timestamp() - h["time"]) < 300]
-    if recent:
-        for b in user_data["blisters"]:
-            if b["id"] == blister_id:
-                b["current"] += 1
-                save_user_data(chat_id, user_data)
-                # Убираем кнопку после отмены
-                bot.edit_message_text(
-                    f"↩️ Отменила. Вернула таблетку в '{b['name']}'. Осталось: {b['current']}", 
-                    chat_id, call.message.message_id
-                )
-                user_data["history"] = [h for h in user_data["history"] if h not in recent]
-                save_user_data(chat_id, user_data)
-                return
-    else:
-        bot.edit_message_text("⚠️ Слишком поздно. Отменить можно только в течение 5 минут после приема.", chat_id, call.message.message_id)
-
+# --- БУДИЛЬНИК ---
 def setup_alarm(chat_id, blister):
     job_id = f"alarm_{chat_id}_{blister['id']}"
     if scheduler.get_job(job_id):
