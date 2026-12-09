@@ -14,7 +14,6 @@ DATA_FILE = os.path.join(DATA_DIR, 'pills_data.json')
 
 scheduler = BackgroundScheduler()
 
-# --- РАБОТА С ДАННЫМИ (МНОГОПОЛЬЗОВАТЕЛЬСКАЯ) ---
 def load_all_data():
     if os.path.exists(DATA_FILE):
         with open(DATA_FILE, 'r', encoding='utf-8') as f:
@@ -38,7 +37,6 @@ def save_user_data(chat_id, user_data):
     all_data[str(chat_id)] = user_data
     save_all_data(all_data)
 
-# --- ТЕКСТЫ И КЛАВИАТУРЫ ---
 ESCALATION_TEXTS = [
     "Дед, пей таблетки. Время пришло.",
     "Ты там живая? Таблетка сама себя не выпьет.",
@@ -58,16 +56,20 @@ def get_main_menu():
 def get_action_buttons(blister_id):
     markup = types.InlineKeyboardMarkup()
     markup.add(
-        types.InlineKeyboardButton("✅ Выпила", callback_data=f"take_{blister_id}"),
+        types.InlineKeyboardButton("✅ Готово", callback_data=f"take_{blister_id}"),
         types.InlineKeyboardButton("⏳ Отложить 15м", callback_data=f"snooze_{blister_id}")
     )
     markup.add(types.InlineKeyboardButton("↩️ Ой, случайно", callback_data=f"undo_{blister_id}"))
     return markup
 
-# --- ОБРАБОТЧИКИ ---
+def get_undo_button(blister_id):
+    markup = types.InlineKeyboardMarkup()
+    markup.add(types.InlineKeyboardButton("↩️ Ой, случайно", callback_data=f"undo_{blister_id}"))
+    return markup
+
 @bot.message_handler(commands=['start'])
 def send_welcome(message):
-    get_user_data(message.chat.id) # Регистрируем пользователя
+    get_user_data(message.chat.id)
     bot.send_message(message.chat.id, "Привет! Я твой цифровой фармацевт.\nИспользуй кнопки ниже.", reply_markup=get_main_menu())
 
 @bot.message_handler(func=lambda m: m.text == "📊 Статус")
@@ -158,7 +160,17 @@ def take_pill(call):
                 b["reminder_step"] = 0
                 user_data["history"].append({"blister_id": blister_id, "time": datetime.now().timestamp()})
                 save_user_data(chat_id, user_data)
-                bot.edit_message_text(f"✅ Таблетка ({b['name']}) учтена. Осталось: {b['current']}", chat_id, call.message.message_id)
+                
+                jobs_to_remove = [job for job in scheduler.get_jobs() if job.id.startswith(f"alarm_{chat_id}_{blister_id}")]
+                for job in jobs_to_remove:
+                    scheduler.remove_job(job.id)
+                
+                # Оставляем только кнопку отмены
+                bot.edit_message_text(
+                    f"✅ Принято ({b['name']}). Осталось: {b['current']}", 
+                    chat_id, call.message.message_id, 
+                    reply_markup=get_undo_button(blister_id)
+                )
             else:
                 bot.edit_message_text("⚠️ В блистере 0 таблеток. Добавь новый.", chat_id, call.message.message_id)
             return
@@ -187,20 +199,22 @@ def undo_pill(call):
             if b["id"] == blister_id:
                 b["current"] += 1
                 save_user_data(chat_id, user_data)
-                bot.edit_message_text(f"↩️ Отменила. Вернула таблетку в '{b['name']}'. Осталось: {b['current']}", chat_id, call.message.message_id)
+                # Убираем кнопку после отмены
+                bot.edit_message_text(
+                    f"↩️ Отменила. Вернула таблетку в '{b['name']}'. Осталось: {b['current']}", 
+                    chat_id, call.message.message_id
+                )
                 user_data["history"] = [h for h in user_data["history"] if h not in recent]
                 save_user_data(chat_id, user_data)
                 return
     else:
         bot.edit_message_text("⚠️ Слишком поздно. Отменить можно только в течение 5 минут после приема.", chat_id, call.message.message_id)
 
-# --- БУДИЛЬНИК ---
 def setup_alarm(chat_id, blister):
     job_id = f"alarm_{chat_id}_{blister['id']}"
     if scheduler.get_job(job_id):
         scheduler.remove_job(job_id)
     
-    # Конвертируем питерское время (UTC+3) в серверное (UTC)
     utc_hour = (blister['hour'] - 3) % 24
     
     scheduler.add_job(
