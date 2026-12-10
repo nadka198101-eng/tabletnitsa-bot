@@ -1,3 +1,4 @@
+
 import telebot
 import json
 import os
@@ -5,7 +6,7 @@ from datetime import datetime, timedelta
 from apscheduler.schedulers.background import BackgroundScheduler
 from telebot import types
 
-BOT_TOKEN = '9261147846:AAEGcmpLGHL_cMbnNZin8Jt4pLZJjlTzaJo'
+BOT_TOKEN = '9261147846:AAHGK-_M_KP2oQEIBygxmGuaMNNjwHq6-ro'
 bot = telebot.TeleBot(BOT_TOKEN)
 
 DATA_DIR = os.getenv('DATA_DIR', '/app/data')
@@ -100,8 +101,12 @@ def add_blister_count(message, name):
         count = int(message.text)
         if count <= 0: raise ValueError
         user_data = get_user_data(message.chat.id)
+        
+        # Ищем максимальный ID и прибавляем 1, чтобы не было дублей
+        max_id = max([b["id"] for b in user_data["blisters"]], default=0)
+        
         new_blister = {
-            "id": len(user_data["blisters"]) + 1,
+            "id": max_id + 1,
             "name": name,
             "total": count,
             "current": count,
@@ -182,9 +187,7 @@ def delete_blister_execute(call):
     user_data["blisters"] = [b for b in user_data["blisters"] if b["id"] != blister_id]
     save_user_data(chat_id, user_data)
     
-    job_id = f"alarm_{chat_id}_{blister_id}"
-    if scheduler.get_job(job_id):
-        scheduler.remove_job(job_id)
+    cancel_all_reminders(chat_id, blister_id)
         
     bot.edit_message_text("🗑 Блистер удален.", chat_id, call.message.message_id)
 
@@ -219,7 +222,6 @@ def take_pill_step2(call):
                 user_data["history"].append({"blister_id": blister_id, "time": datetime.now().timestamp()})
                 save_user_data(chat_id, user_data)
                 
-                # ОТМЕНЯЕМ ВСЕ ЗАДАНИЯ ДЛЯ ЭТОГО БЛИСТЕРА
                 cancel_all_reminders(chat_id, blister_id)
                 
                 bot.edit_message_text(f"✅ Принято ({b['name']}). Осталось: {b['current']}", chat_id, call.message.message_id)
@@ -251,7 +253,6 @@ def snooze_pill(call):
             return
 
 def cancel_all_reminders(chat_id, blister_id):
-    """Отменяет все задания напоминаний для конкретного блистера"""
     for job in scheduler.get_jobs():
         if hasattr(job, 'args') and len(job.args) >= 2:
             if job.args[0] == chat_id and job.args[1] == blister_id:
