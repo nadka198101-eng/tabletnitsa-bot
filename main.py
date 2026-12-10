@@ -39,7 +39,7 @@ def save_user_data(chat_id, user_data):
 
 ESCALATION_TEXTS = [
     "Дед, пей таблетки. Время пришло.",
-    "Ты там живая? Таблетка сама себя не выпьет.",
+    "Ау? Таблетка сама себя не выпьет.",
     "Я не буду повторять... хотя нет, буду. Пей.",
     "Дед, заебал. Выпей уже.",
     "Не беси меня. Пей таблетку.",
@@ -150,7 +150,6 @@ def save_time(message, blister_id):
     except Exception:
         bot.reply_to(message, "Неверный формат. Напиши ЧЧ:ММ (например, 08:00).")
 
-# --- УДАЛЕНИЕ БЛИСТЕРА ---
 @bot.message_handler(func=lambda m: m.text == "🗑 Удалить блистер")
 def delete_blister_start(message):
     user_data = get_user_data(message.chat.id)
@@ -162,7 +161,7 @@ def delete_blister_start(message):
         markup.add(types.InlineKeyboardButton(f"🗑 {b['name']}", callback_data=f"del_{b['id']}"))
     bot.send_message(message.chat.id, "Какой блистер удалить?", reply_markup=markup)
 
-@bot.callback_query_handler(func=lambda call: call.data.startswith("del_"))
+@bot.callback_query_handler(func=lambda call: call.data.startswith("del_") and not call.data.startswith("del_yes_"))
 def delete_blister_confirm(call):
     blister_id = int(call.data.split("_")[1])
     user_data = get_user_data(call.message.chat.id)
@@ -193,7 +192,6 @@ def delete_blister_execute(call):
 def cancel_delete(call):
     bot.edit_message_text("Удаление отменено.", call.message.chat.id, call.message.message_id)
 
-# --- ПРИЕМ ТАБЛЕТКИ (ДВУХЭТАПНЫЙ) ---
 @bot.callback_query_handler(func=lambda call: call.data.startswith("take_"))
 def take_pill_step1(call):
     blister_id = int(call.data.split("_")[1])
@@ -221,9 +219,8 @@ def take_pill_step2(call):
                 user_data["history"].append({"blister_id": blister_id, "time": datetime.now().timestamp()})
                 save_user_data(chat_id, user_data)
                 
-                jobs_to_remove = [job for job in scheduler.get_jobs() if job.id.startswith(f"alarm_{chat_id}_{blister_id}")]
-                for job in jobs_to_remove:
-                    scheduler.remove_job(job.id)
+                # ОТМЕНЯЕМ ВСЕ ЗАДАНИЯ ДЛЯ ЭТОГО БЛИСТЕРА
+                cancel_all_reminders(chat_id, blister_id)
                 
                 bot.edit_message_text(f"✅ Принято ({b['name']}). Осталось: {b['current']}", chat_id, call.message.message_id)
             else:
@@ -253,7 +250,13 @@ def snooze_pill(call):
             scheduler.add_job(send_reminder, 'date', run_date=datetime.now() + timedelta(minutes=15), args=[chat_id, blister_id, 1])
             return
 
-# --- БУДИЛЬНИК ---
+def cancel_all_reminders(chat_id, blister_id):
+    """Отменяет все задания напоминаний для конкретного блистера"""
+    for job in scheduler.get_jobs():
+        if hasattr(job, 'args') and len(job.args) >= 2:
+            if job.args[0] == chat_id and job.args[1] == blister_id:
+                scheduler.remove_job(job.id)
+
 def setup_alarm(chat_id, blister):
     job_id = f"alarm_{chat_id}_{blister['id']}"
     if scheduler.get_job(job_id):
