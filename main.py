@@ -252,11 +252,13 @@ def snooze_pill(call):
             scheduler.add_job(send_reminder, 'date', run_date=datetime.now() + timedelta(minutes=15), args=[chat_id, blister_id, 1])
             return
 
-def cancel_all_reminders(chat_id, blister_id):
+   def cancel_all_reminders(chat_id, blister_id):
     for job in scheduler.get_jobs():
         if hasattr(job, 'args') and len(job.args) >= 2:
             if job.args[0] == chat_id and job.args[1] == blister_id:
-                scheduler.remove_job(job.id)
+                # Не удаляем основной будильник (cron), только отложенные напоминания
+                if not job.id.startswith(f"alarm_{chat_id}_{blister_id}"):
+                    scheduler.remove_job(job.id)
 
 def setup_alarm(chat_id, blister):
     job_id = f"alarm_{chat_id}_{blister['id']}"
