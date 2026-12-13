@@ -1,13 +1,16 @@
-
 import telebot
 import json
 import os
+import logging
 from datetime import datetime, timedelta
 from apscheduler.schedulers.background import BackgroundScheduler
 from telebot import types
 
 BOT_TOKEN = '9261147846:AAEGcmpLGHL_cMbnNZin8Jt4pLZJjlTzaJo'
 bot = telebot.TeleBot(BOT_TOKEN)
+
+logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
+logger = logging.getLogger(__name__)
 
 DATA_DIR = os.getenv('DATA_DIR', '/app/data')
 os.makedirs(DATA_DIR, exist_ok=True)
@@ -101,10 +104,7 @@ def add_blister_count(message, name):
         count = int(message.text)
         if count <= 0: raise ValueError
         user_data = get_user_data(message.chat.id)
-        
-        # Ищем максимальный ID и прибавляем 1, чтобы не было дублей
         max_id = max([b["id"] for b in user_data["blisters"]], default=0)
-        
         new_blister = {
             "id": max_id + 1,
             "name": name,
@@ -186,9 +186,7 @@ def delete_blister_execute(call):
     user_data = get_user_data(chat_id)
     user_data["blisters"] = [b for b in user_data["blisters"] if b["id"] != blister_id]
     save_user_data(chat_id, user_data)
-    
-    cancel_all_reminders(chat_id, blister_id)
-        
+    cancel_escalation_only(chat_id, blister_id)
     bot.edit_message_text("🗑 Блистер удален.", chat_id, call.message.message_id)
 
 @bot.callback_query_handler(func=lambda call: call.data == "cancel_del")
@@ -221,9 +219,7 @@ def take_pill_step2(call):
                 b["reminder_step"] = 0
                 user_data["history"].append({"blister_id": blister_id, "time": datetime.now().timestamp()})
                 save_user_data(chat_id, user_data)
-                
-                cancel_all_reminders(chat_id, blister_id)
-                
+                cancel_escalation_only(chat_id, blister_id)
                 bot.edit_message_text(f"✅ Принято ({b['name']}). Осталось: {b['current']}", chat_id, call.message.message_id)
             else:
                 bot.edit_message_text("⚠️ В блистере 0 таблеток.", chat_id, call.message.message_id)
@@ -252,11 +248,11 @@ def snooze_pill(call):
             scheduler.add_job(send_reminder, 'date', run_date=datetime.now() + timedelta(minutes=15), args=[chat_id, blister_id, 1])
             return
 
-   def cancel_all_reminders(chat_id, blister_id):
+def cancel_escalation_only(chat_id, blister_id):
+    """Отменяет только отложенные напоминания, не трогая основной будильник"""
     for job in scheduler.get_jobs():
         if hasattr(job, 'args') and len(job.args) >= 2:
             if job.args[0] == chat_id and job.args[1] == blister_id:
-                # Не удаляем основной будильник (cron), только отложенные напоминания
                 if not job.id.startswith(f"alarm_{chat_id}_{blister_id}"):
                     scheduler.remove_job(job.id)
 
@@ -264,35 +260,41 @@ def setup_alarm(chat_id, blister):
     job_id = f"alarm_{chat_id}_{blister['id']}"
     if scheduler.get_job(job_id):
         scheduler.remove_job(job_id)
-    
     utc_hour = (blister['hour'] - 3) % 24
-    
     scheduler.add_job(
         send_reminder, 'cron', hour=utc_hour, minute=blister['minute'], 
         id=job_id, args=[chat_id, blister['id'], 1], replace_existing=True
     )
+    logger.info(f"Будильник установлен: chat_id={chat_id}, blister_id={blister['id']}, время={utc_hour}:{blister['minute']} UTC")
 
 def send_reminder(chat_id, blister_id, step):
-    user_data = get_user_data(chat_id)
-    for b in user_data["blisters"]:
-        if b["id"] == blister_id:
-            if b["current"] <= 0:
+    try:
+        logger.info(f"Напоминание: chat_id={chat_id}, blister_id={blister_id}, step={step}")
+        user_data = get_user_data(chat_id)
+        for b in user_data["blisters"]:
+            if b["id"] == blister_id:
+                if b["current"] <= 0:
+                    logger.info("Таблетки закончились")
+                    return
+                if step <= len(ESCALATION_TEXTS):
+                    text = ESCALATION_TEXTS[step - 1]
+                    bot.send_message(chat_id, text, reply_markup=get_action_buttons(blister_id))
+                    logger.info(f"Отправлено: {text}")
+                    if step < len(ESCALATION_TEXTS):
+                        scheduler.add_job(
+                            send_reminder, 'date', run_date=datetime.now() + timedelta(minutes=15), 
+                            args=[chat_id, blister_id, step + 1]
+                        )
                 return
-            if step <= len(ESCALATION_TEXTS):
-                text = ESCALATION_TEXTS[step - 1]
-                bot.send_message(chat_id, text, reply_markup=get_action_buttons(blister_id))
-                if step < len(ESCALATION_TEXTS):
-                    scheduler.add_job(
-                        send_reminder, 'date', run_date=datetime.now() + timedelta(minutes=15), 
-                        args=[chat_id, blister_id, step + 1]
-                    )
-            return
+    except Exception as e:
+        logger.error(f"Ошибка: {e}")
 
 if __name__ == '__main__':
     all_data = load_all_data()
+    logger.info(f"Пользователей: {len(all_data)}")
     for chat_id, user_data in all_data.items():
         for b in user_data["blisters"]:
             setup_alarm(int(chat_id), b)
     scheduler.start()
-    print("Бот и планировщик запущены.")
+    logger.info("Бот запущен")
     bot.infinity_polling()
